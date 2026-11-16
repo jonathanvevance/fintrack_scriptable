@@ -59,6 +59,8 @@
     click('[data-act="back"]');
     click(`[data-act="open-tx"][data-id="${splitTx.id}"]`);
     click('[data-act="open-split"]');
+    ok("even split defaults to two people", q('[data-field="people"]').value === "2" &&
+      /Your share ₹50,000/.test(text()) && /To get back ₹50,000/.test(text()), text());
     ok("even split uses a typed number", !!q('[data-field="people"]') && !/[−+]/.test(text()), text());
     type("people", "5");
     ok("five-way preview is correct", /Your share ₹20,000/.test(text()) && /To get back ₹80,000/.test(text()), text());
