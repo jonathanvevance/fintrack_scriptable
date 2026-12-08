@@ -203,3 +203,19 @@ svg.bubbles { display: block; width: 100%; max-height: 360px; }
   background: var(--bg); border-radius: 14px 14px 0 0; padding: 6px 0 calc(24px + env(safe-area-inset-bottom)); box-shadow: 0 -10px 40px rgba(0, 0, 0, .25); }
 .sheet .grab { width: 36px; height: 5px; border-radius: 3px; background: var(--chev); margin: 0 auto 2px; }
 .sheet .nav { position: static; background: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
+
+.sh.with-link { display: flex; justify-content: space-between; align-items: baseline; }
+.sh.with-link button { font-size: 15px; color: var(--blue); text-transform: none; letter-spacing: 0; }
+.budget-top { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
+.budget-top .t1 { min-width: 0; }
+.budget-top .t2 { flex: none; margin-top: 0; }
+.budget-line { display: flex; align-items: center; gap: 10px; margin-top: 7px; }
+.budget-bar { flex: 1; display: block; height: 6px; border-radius: 3px; background: var(--fill); overflow: hidden; }
+.budget-bar i { display: block; height: 100%; border-radius: 3px; background: var(--sec); }
+.budget-bar i.near { background: var(--orange); }
+.budget-bar i.over { background: var(--red); }
+.budget-left { flex: none; font-size: 13px; color: var(--sec); white-space: nowrap; }
+.budget-left.near { color: var(--orange); font-weight: 600; }
+.budget-left.over { color: var(--red); font-weight: 600; }
+.budget-status .budget-bar { height: 8px; border-radius: 4px; margin: 8px 0 5px; }
+.budget-status .budget-bar i { border-radius: 4px; }

@@ -9,7 +9,8 @@ function load(path) {
 }
 
 const { parseSms, parseDate } = load("lib/parse.js");
-const { money, shiftMonth, totals, categoryTotals, merchantTotals, recurringPayments, categoryAllocations } = load("lib/format.js");
+const { money, shiftMonth, totals, categoryTotals, merchantTotals, recurringPayments, categoryAllocations,
+  budgetEntry, budgetPaise, setBudget, removeBudget } = load("lib/format.js");
 const { compileRules, tagsFor, ruleIndexFor, tagAll, describeRule, patternWords, isPlainPattern, recipientPattern } = load("lib/tags.js");
 const { checkAccounts, compileAccounts, accountLabel } = load("lib/accounts.js");
 const { annotateMonths, annotateTransaction, cleanCache, neededDates, pickRate, rateFor } = load("lib/exchange.js");
@@ -532,6 +533,31 @@ eq("accounts: UPI ID needs @", accountsError([{ bank: "SBI", account: { last4: "
 eq("accounts: empty bill name", accountsError([{ bank: "SBI", account: null, cards: [{ last4: "1234", name: "", bills: [" "] }] }]), "Bill name is empty");
 eq("accounts: not a list", accountsError({}), "accounts must be a list");
 eq("accountLabel", accountLabel("HSBC", { last4: "6001", name: "Savings" }), "HSBC Savings ··6001");
+
+// Budgets: every budget is a yearly amount (docs/plans/2026-12-08-1622-feat-category-budgets-plan.md).
+const yearly = (budgets, year) => {
+  const entry = budgetEntry(budgets, year);
+  return entry && { paise: budgetPaise(entry), from: entry.from };
+};
+const giftsAug = setBudget(undefined, 2026, "year", 2400000, 8);
+eq("budget: a yearly amount set in Aug covers the whole year (AE1)", yearly(giftsAug, 2026), { paise: 2400000, from: 1 });
+const travelAug = setBudget(undefined, 2026, "month", 500000, 8);
+eq("budget: a monthly amount set in Aug covers Aug-Dec (AE2)", yearly(travelAug, 2026), { paise: 2500000, from: 8 });
+eq("budget: the next year is 12 months from Jan (AE3)", yearly(travelAug, 2027), { paise: 6000000, from: 1 });
+eq("budget: the first year keeps its own amount (AE3)", yearly(travelAug, 2026).paise, 2500000);
+eq("budget: no budget before it was set", yearly(travelAug, 2025), null);
+const travelJan = setBudget(undefined, 2026, "month", 500000, 1);
+eq("budget: raising a monthly amount covers the whole year (AE4)", yearly(setBudget(travelJan, 2026, "month", 800000, 7), 2026), { paise: 9600000, from: 1 });
+eq("budget: changing a yearly amount replaces it (AE5)", yearly(setBudget(giftsAug, 2026, "year", 3000000, 10), 2026), { paise: 3000000, from: 1 });
+eq("budget: switching to per year keeps the months (AE6)", yearly(setBudget(travelAug, 2026, "year", 4000000, 10), 2026), { paise: 4000000, from: 8 });
+const changedNextYear = setBudget(travelAug, 2027, "month", 600000, 3);
+eq("budget: a change in a later year starts from Jan", yearly(changedNextYear, 2027), { paise: 7200000, from: 1 });
+eq("budget: an earlier year keeps its budget after a later change", yearly(changedNextYear, 2026), { paise: 2500000, from: 8 });
+eq("budget: removing the only year leaves nothing", removeBudget(travelAug, 2026), undefined);
+const removedLater = removeBudget(travelAug, 2027);
+eq("budget: removing in a later year keeps earlier years", [yearly(removedLater, 2026), yearly(removedLater, 2027), yearly(removedLater, 2028)],
+  [{ paise: 2500000, from: 8 }, null, null]);
+eq("budget: setting again after removal starts fresh", yearly(setBudget(removedLater, 2027, "month", 500000, 9), 2027), { paise: 2000000, from: 9 });
 
 print(failures ? `[PROGRESS] ${failures}/${count} tests failed` : `[PROGRESS] All ${count} tests passed`);
 if (failures) throw new Error("tests failed");

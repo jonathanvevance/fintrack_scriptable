@@ -66,6 +66,13 @@ Tabs in `FinTrack`:
   - **Edit:** tap a rule. Its sentence shows outlined parts (pay / receive money, names, amount, account, a word the SMS says, the category); tap one to change or remove it in a sheet, and add missing parts from **Add to the sentence**. A name matches part of the bank's name unless the rule says **exactly**.
   - **Reorder:** tap **⇅**, drag the **≡** handles, tap **⇅** again to save (or **Cancel**).
   - **Categories** (row at the top, and **Manage Categories…** in the transaction category picker): every category, where you can rename one, change its icon, see and add the rules that set it, merge it into another or delete it. Turn off **Count as Spending** for a category such as Lent to keep its allocations on transactions while excluding them from spending totals, dashboard categories and Insights. **New Category** takes a name and an emoji; FinTrack picks the colour that looks most different from your other categories' colours, and **Shuffle** offers the next most different one. A category first used without **New Category** (one of the always-offered ones, or one a rule sets) gets the same kind of distinct colour, saved by that first save. The icon picker offers a few emoji that fit the name (Pets: 🐾 🐶 🐱 🦴 🐟), the emoji your categories already use, and **Any emoji…** for anything on the keyboard.
+  - **Budgets.** On a category's page, **Budget** takes an amount **Per Month** or **Per Year**. Every budget is a yearly amount for January to December; nothing is pro-rated.
+    - Per year: that amount for the whole year, counting all of the year's spending in the category.
+    - Per month: the amount for each month from the month you set it, so ₹5,000 a month set in August is ₹25,000 for August to December, counting spending from August. Each later year it is 12 times the amount.
+    - Changing the amount replaces it for the months the budget already covers this year; switching between per month and per year does too. **Remove Budget** removes it for this year; earlier years keep theirs.
+    - Spending counts the same way as the Spending tab (your part of a split, no self transfers). A budget turns amber from 80% used and red when over.
+    - The Spending tab shows a budgeted category's year so far on every month of that year. **Budgets ›** beside the Categories heading lists every budget, most used up first, with a pill per year for looking back.
+    - Renaming a category keeps its budget; merging keeps only the budget of the category merged into; turning off **Count as Spending** removes the budget after asking.
   - A catch-all rule such as "When I receive money, it's Received" works if it is the last rule.
 - **More.** **Add Transaction** records a payment or receipt without an SMS; **Import from Clipboard** reads a copied bank SMS. My Accounts, Message Review and App & Updates each open their own small menu.
   - **Message Review → Check Guessed Transactions:** general-parser guesses already included in totals. Copy the exact SMS for parser work, or mark a correct guess so it leaves the queue.
@@ -105,7 +112,7 @@ Foreign-currency spends use [Frankfurter](https://frankfurter.dev/) reference ra
 | `lib/tags.js` | Rule format, `compileRules`, `tagsFor` / `tagAll`, rule sentences (`ruleSentence`, `describeRule`). |
 | `lib/accounts.js` | My Accounts format, `checkAccounts`, `compileAccounts` (self-transfer matcher), card bill-paid templates. |
 | `lib/exchange.js` | Fetches missing transaction-date rates from Frankfurter, applies cached INR estimates without changing stored transactions. |
-| `lib/format.js` | Money (Indian digit grouping), dates, month labels and totals using available INR estimates. |
+| `lib/format.js` | Money (Indian digit grouping), dates, month labels, totals using available INR estimates, and the yearly amount of a category budget. |
 | `lib/dashboard.js` | Builds the page, runs the WebView, handles the page's requests. |
 | `dashboard/app.js` | The whole UI: state, views per screen, actions, drag to reorder. Plain JavaScript, no framework. |
 | `dashboard/style.css` | iOS-style look. |
@@ -123,7 +130,7 @@ All under `fintrack/data/` in Scriptable's iCloud folder. Written only by Script
 |---|---|
 | `transactions/YYYY-MM.json` | Array of transactions for that month (below). |
 | `rules.json` | Array of rules: `{ "when": { … }, "set": { "category": "Food" } }`. Conditions: `merchant` and `text` (regex, any case), `direction` (`"in"` / `"out"`), `minAmount` / `maxAmount` (rupees), `account`, `bank`, `template`, `currency`. All must hold. Format in `lib/tags.js`. |
-| `categories.json` | `{ "Food": { "emoji": "🍜", "colour": "#ff9500" }, "Lent": { "emoji": "↗", "colour": "#8e8e93", "countAsSpending": false }, … }`. Categories without an entry get a look suggested from their name; `countAsSpending` defaults to true. |
+| `categories.json` | `{ "Food": { "emoji": "🍜", "colour": "#ff9500" }, "Lent": { "emoji": "↗", "colour": "#8e8e93", "countAsSpending": false }, … }`. Categories without an entry get a look suggested from their name; `countAsSpending` defaults to true. A budgeted category also has `"budgets": { "2026": { "per": "month", "paise": 500000, "from": 8 } }`: the amount as entered and the first month that counts, per year it was set, changed or removed (`null`). A year without an entry continues the latest earlier one from January. |
 | `accounts.json` | `[{ "bank": "HSBC", "account": { "last4", "name", "upi": [], "names": [] } or null, "cards": [{ "last4", "name", "bills": [] }] }]`. Format in `lib/accounts.js`. |
 | `exchange-rates.json` | `{ "version": 1, "provider": "frankfurter", "quote": "INR", "rates": { "USD": { "2026-10-19": 94.93 } } }`. Contains no transaction data. |
 | `unparsed.json` | SMS that no template or the generic parser could read. |

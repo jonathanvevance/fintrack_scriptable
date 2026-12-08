@@ -1,5 +1,5 @@
 // FinTrack dashboard. Scriptable shows this page in a WebView and calls fintrack.load(data) with
-//   { months: { "YYYY-MM": [tx] }, rules: [rule], categories: { name: { emoji, colour, countAsSpending? } },
+//   { months: { "YYYY-MM": [tx] }, rules: [rule], categories: { name: { emoji, colour, countAsSpending?, budgets? } },
 //     accounts: [bank], unparsed: [{ id, text }], version, currentMonth: "YYYY-MM" }.
 // The page never writes files. Requests go out through fintrack.send({ action, ... }):
 //   save { rules?: [rule], manual?: { ym, id, manual }, categories?: { name: look }, accounts?: [bank] },
@@ -10,7 +10,8 @@
 
 (function () {
   const { compileRules, tagsFor, ruleIndexFor, tagAll, describeRule, ruleSentence, orList, patternWords, isPlainPattern, recipientPattern } = FT.tags;
-  const { money, monthLabel, shiftMonth, totals, categoryTotals, merchantTotals, recurringPayments, inrValue, categoryAllocations } = FT.format;
+  const { money, monthLabel, shiftMonth, totals, categoryTotals, merchantTotals, recurringPayments, inrValue, categoryAllocations,
+    budgetEntry, budgetPaise, setBudget, removeBudget } = FT.format;
   const { checkAccounts, compileAccounts, accountLabel } = FT.accounts;
   const app = document.getElementById("app");
 
@@ -306,6 +307,47 @@
   const top = () => state.stack[state.stack.length - 1];
   const findTx = (ym, id) => (state.months[ym] || []).find((t) => t.id === id);
 
+  // ---- Budgets: every budget is a yearly amount (see budgetEntry in lib/format.js) ----
+
+  const thisYear = () => state.today.slice(0, 4);
+  const budgetOf = (name, year) =>
+    (countsAsSpending(name) && state.categories[name] ? budgetEntry(state.categories[name].budgets, year) : null);
+  const hasBudgets = (year) => Object.keys(state.categories).some((name) => budgetOf(name, year));
+
+  // { name: { entry, budget, spent } } for each category with a budget in `year`. Spending is the
+  // category total the Spending tab shows, counted from the entry's first month.
+  function budgetStatuses(year) {
+    const entries = new Map(Object.keys(state.categories).map((name) => [name, budgetOf(name, year)]).filter(([, e]) => e));
+    const spent = new Map([...entries.keys()].map((name) => [name, 0]));
+    if (entries.size) {
+      yearMonths(year).forEach((ym, i) => {
+        for (const c of spendingCategories(counted(monthTx(ym)))) {
+          const entry = entries.get(c.category);
+          if (entry && i + 1 >= entry.from) spent.set(c.category, spent.get(c.category) + c.paise);
+        }
+      });
+    }
+    const out = {};
+    for (const [name, entry] of entries) out[name] = { entry, budget: budgetPaise(entry), spent: spent.get(name) };
+    return out;
+  }
+  const budgetLevel = (s) => (s.spent > s.budget ? "over" : s.spent >= s.budget * 0.8 ? "near" : "ok");
+  const budgetLeft = (s) => (s.spent > s.budget ? `${money(s.spent - s.budget)} over` : `${money(s.budget - s.spent)} left`);
+  const budgetLeftHtml = (s) => `<span class="budget-left ${budgetLevel(s)}">${esc(budgetLeft(s))}</span>`;
+  const budgetBar = (s) =>
+    `<span class="budget-bar"><i class="${budgetLevel(s)}" style="width:${Math.min(100, (s.spent / s.budget) * 100).toFixed(1)}%"></i></span>`;
+  const monthOf = (year, m) => monthName(`${year}-${String(m).padStart(2, "0")}`);
+  const budgetEntryText = (e, year) => (e.per === "year"
+    ? `${money(e.paise)} a year`
+    : `${money(e.paise)} a month${e.from > 1 ? ` from ${monthOf(year, e.from)}` : ""}`);
+
+  // Categories with `name`'s look changed by `change`; a category never saved gets a look too.
+  function withLook(name, change) {
+    const next = { ...(state.categories[name] || newLooks([name])[name]), ...change };
+    if (next.budgets === undefined) delete next.budgets;
+    return { ...state.categories, [name]: next };
+  }
+
   function knownCategories() {
     const count = new Map();
     for (const rule of state.rules) if (rule.set && rule.set.category) count.set(rule.set.category, (count.get(rule.set.category) || 0) + 1);
@@ -346,8 +388,9 @@
   const usageOf = (name) => categoryUsage().find((u) => u.name === name) || { name, rules: 0, tx: 0, hand: 0, paise: 0 };
 
   // Save payload that moves category `from` to `to` (rename or merge), or deletes it when `to` is
-  // null: its rules, hand-set transactions and saved look change together.
-  function moveCategory(from, to) {
+  // null: its rules, hand-set transactions and saved look change together. A merged category's
+  // budget is dropped; the category merged into keeps its own.
+  function moveCategory(from, to, merge = false) {
     const rules = [];
     for (const rule of state.rules) {
       if (!rule.set || rule.set.category !== from) rules.push(rule);
@@ -380,7 +423,10 @@
     const categories = { ...state.categories };
     const moved = categories[from];
     delete categories[from];
-    if (to && moved && !categories[to]) categories[to] = moved;
+    if (to && moved && !categories[to]) {
+      categories[to] = { ...moved };
+      if (merge) delete categories[to].budgets;
+    }
     const payload = { categories };
     if (JSON.stringify(rules) !== JSON.stringify(state.rules)) payload.rules = rules;
     if (manual.length) payload.manual = manual;
@@ -456,17 +502,26 @@
 
   // ---- Spending (Wallet style) ----
 
-  function categoryRows(list) {
+  // A budgeted category leads with its year so far (bar, left or over); the period's spend is secondary.
+  function categoryRows(list, statuses) {
     const counts = new Map();
     for (const tx of list) {
       for (const allocation of categoryAllocations(tx)) {
         counts.set(allocation.category, (counts.get(allocation.category) || 0) + 1);
       }
     }
+    const period = state.year || monthName(state.ym);
     return spendingCategories(list)
-      .map((c) => `<button class="li" data-act="open-list" data-filter="${esc(c.category || "untagged")}">${icon(c.category)}
-        <div class="main"><div class="t1">${esc(c.category || "No Category")}</div><div class="t2">${plural(counts.get(c.category) || 0, "transaction")}</div></div>
-        <div class="amt">${esc(money(c.paise))}</div><span class="chev"></span></button>`)
+      .map((c) => {
+        const open = `<button class="li" data-act="open-list" data-filter="${esc(c.category || "untagged")}">${icon(c.category)}`;
+        const s = c.category && statuses[c.category];
+        if (s) {
+          return `${open}<div class="main"><div class="budget-top"><span class="t1">${esc(c.category)}</span><span class="t2">${esc(money(c.paise))} in ${esc(period)}</span></div>
+            <div class="budget-line">${budgetBar(s)}${budgetLeftHtml(s)}</div></div><span class="chev"></span></button>`;
+        }
+        return `${open}<div class="main"><div class="t1">${esc(c.category || "No Category")}</div><div class="t2">${plural(counts.get(c.category) || 0, "transaction")}</div></div>
+          <div class="amt">${esc(money(c.paise))}</div><span class="chev"></span></button>`;
+      })
       .join("");
   }
 
@@ -491,7 +546,8 @@
           <div class="muted small">${esc(note || "\u00a0")}</div>
           ${received ? `<button class="received" data-act="open-list" data-filter="received">Received <b class="in">${esc(money(received))}</b><span class="chev"></span></button>` : ""}</div></div>
       ${state.year ? `<div class="group pad"><div class="muted small">Each month · tap one to open it</div>${yearBars(state.year)}</div>` : ""}
-      ${cats.length ? `<div class="sh">Categories</div><div class="group">${categoryRows(list)}</div>` : ""}
+      ${cats.length ? `<div class="sh with-link">Categories<button data-act="open-budgets">Budgets ›</button></div>
+        <div class="group">${categoryRows(list, budgetStatuses(state.year || state.ym.slice(0, 4)))}</div>` : ""}
       ${untagged ? `<button class="card attention" data-act="open-list" data-filter="untagged">${icon(null)}<div style="flex:1"><div style="font-weight:600">${plural(untagged, "transaction")} need a category</div>
         <div class="muted small">Choose a category, then add or extend a rule if you want.</div></div><span class="chev"></span></button>` : ""}
       <div class="sh2">Latest ${periodTx().length > Math.min(list.length, 5) ? `<button data-act="open-list" data-filter="all">See All</button>` : ""}</div>
@@ -1368,8 +1424,9 @@
         <div class="main"><div class="t1">Count as Spending</div><div class="t2">Include in totals and Insights</div></div>
         <span class="toggle ${screen.countAsSpending ? "on" : ""}"></span></button></div>
       <div class="sf">${screen.countAsSpending
-        ? `${esc(screen.name)} is included in spending totals, dashboard categories and Insights.`
+        ? `${esc(screen.name)} is included in spending totals, dashboard categories and Insights.${budgetOf(screen.name, thisYear()) ? " Turning this off removes its budget." : ""}`
         : `${esc(screen.name)} stays on its transactions but is excluded from spending totals, dashboard categories and Insights.`}</div>
+      ${screen.countAsSpending && countsAsSpending(screen.name) ? budgetSection(screen.name) : ""}
       <div class="sh">Rules that set ${esc(screen.name)}</div>
       ${cards}
       <div class="group"><button class="li plain" data-act="new-rule" data-category="${esc(screen.name)}"><span class="link">Add Rule for ${esc(screen.name)}</span></button></div>
@@ -1380,6 +1437,81 @@
         ${others ? `<button class="li plain" data-act="merge-category"><span class="link">Merge into Another Category…</span></button>` : ""}
         <button class="li plain" data-act="delete-category"><span class="danger">Delete ${esc(screen.name)}</span></button></div>
       <div class="sf" style="margin-top:-12px">Deleting removes ${plural(u.rules, "rule")} that set it. Its transactions then need a category unless another rule matches.</div>`;
+  }
+
+  function budgetSection(name) {
+    const year = thisYear();
+    const s = budgetStatuses(year)[name];
+    const row = `<button class="li plain" data-act="edit-budget"><div class="main"><div class="t1">Budget</div>
+        <div class="t2">${s ? esc(budgetEntryText(s.entry, year)) : "None"}</div></div>
+      <span class="val ${s ? "" : "link"}">${s ? `${esc(money(s.budget))} for ${year}` : "Set Budget"}</span><span class="chev"></span></button>`;
+    const status = s ? `<div class="li plain budget-status"><div class="main">
+        <div class="budget-top"><span class="t2">Spent ${s.entry.from > 1 ? `since ${monthOf(year, s.entry.from)}` : `in ${year}`}</span>${budgetLeftHtml(s)}</div>
+        ${budgetBar(s)}<div class="t2">${esc(money(s.spent))} of ${esc(money(s.budget))} · ${Math.floor((s.spent / s.budget) * 100)}% used</div></div></div>` : "";
+    return `<div class="sh">Budget</div><div class="group">${row}${status}</div>
+      ${s ? "" : `<div class="sf">A monthly or yearly amount; either way FinTrack tracks it for the whole year.</div>`}`;
+  }
+
+  // The editor's line saying what the typed entry means for the year.
+  function budgetPreview(screen) {
+    const paise = paiseInput(screen.amountInput);
+    if (paise == null || paise <= 0) return `<div class="muted small">Type an amount.</div>`;
+    const look = state.categories[screen.name];
+    const entry = setBudget(look && look.budgets, screen.year, screen.per, paise, Number(state.today.slice(5, 7)))[screen.year];
+    const first = monthOf(screen.year, entry.from);
+    const period = entry.from > 1 ? `${first}–Dec` : "Jan–Dec";
+    const how = entry.per === "month" ? `${money(paise)} × ${plural(13 - entry.from, "month")} (${period})` : `For ${period}`;
+    const counts = entry.from > 1 ? `${screen.name} spending from ${first} counts` : `all of ${screen.year}'s ${screen.name} spending counts`;
+    const later = entry.per === "month" ? `${money(paise * 12)} a year` : "the same each year";
+    return `<div class="muted small">Budget for ${esc(screen.year)}</div><div class="big">${esc(money(budgetPaise(entry)))}</div>
+      <div class="muted small">${esc(`${how}; ${counts}. From ${Number(screen.year) + 1}: ${later}.`)}</div>`;
+  }
+
+  // screen: { name, year, per: "month" | "year", amountInput }
+  function budgetView(screen) {
+    const seg = ["month", "year"].map((per) =>
+      `<button class="${screen.per === per ? "on" : ""}" data-act="budget-per" data-value="${per}">${per === "month" ? "Per Month" : "Per Year"}</button>`).join("");
+    return `<div class="nav"><button data-act="back">Cancel</button><span class="mid">${esc(screen.name)} Budget</span><button class="end" data-act="save-budget"><b>Save</b></button></div>
+      <div class="seg wide" style="margin-top:8px">${seg}</div>
+      <div class="group"><div class="li plain"><span>Amount</span><input data-field="amountInput" value="${esc(screen.amountInput)}" inputmode="decimal" placeholder="0">
+        <span class="val">${screen.per === "month" ? "a month" : "a year"}</span></div></div>
+      <div class="group pad" id="budget-preview">${budgetPreview(screen)}</div>
+      ${budgetOf(screen.name, screen.year) ? `<div class="group"><button class="li plain" data-act="remove-budget"><span class="danger">Remove Budget</span></button></div>` : ""}`;
+  }
+
+  function saveBudget(screen) {
+    const paise = paiseInput(screen.amountInput);
+    if (paise == null || paise <= 0) return showDialog("Amount needed", "Enter a positive amount.");
+    const look = state.categories[screen.name];
+    const budgets = setBudget(look && look.budgets, screen.year, screen.per, paise, Number(state.today.slice(5, 7)));
+    commit({ categories: withLook(screen.name, { budgets }) }, "Budget saved",
+      `${screen.name}: ${money(budgetPaise(budgets[screen.year]))} for ${screen.year}.`, { pop: true, detailOnly: true });
+  }
+
+  // Years that have a budget, oldest first, always including this year.
+  function budgetYears() {
+    let first = Number(thisYear());
+    for (const look of Object.values(state.categories)) for (const y of Object.keys(look.budgets || {})) first = Math.min(first, Number(y));
+    const years = [];
+    for (let y = first; y <= Number(thisYear()); y++) if (String(y) === thisYear() || hasBudgets(String(y))) years.push(String(y));
+    return years;
+  }
+
+  // screen: { year }
+  function budgetsView(screen) {
+    const ranked = Object.entries(budgetStatuses(screen.year))
+      .sort((a, b) => b[1].spent / b[1].budget - a[1].spent / a[1].budget || a[0].localeCompare(b[0]));
+    const rows = ranked.map(([name, s]) => `<button class="li" data-act="open-category" data-value="${esc(name)}">${icon(name)}
+        <div class="main"><div class="budget-top"><span class="t1">${esc(name)}</span>${budgetLeftHtml(s)}</div>
+          <div class="budget-line">${budgetBar(s)}</div><div class="t2">${esc(money(s.spent))} of ${esc(money(s.budget))}</div></div><span class="chev"></span></button>`).join("");
+    const years = budgetYears();
+    const pills = years.length > 1
+      ? `<div class="strip">${years.map((y) => `<button class="pill ${y === screen.year ? "on" : ""}" data-act="budget-year" data-value="${y}">${y}</button>`).join("")}</div>`
+      : "";
+    const current = screen.year === thisYear();
+    return `${backNav("")}<div class="large">Budgets<small>January to December ${esc(screen.year)}${current ? " · so far" : ""}</small></div>${pills}
+      <div class="group">${rows || `<div class="empty">No budgets ${current ? "yet" : `in ${esc(screen.year)}`}</div>`}</div>
+      <div class="sf">${rows ? "Most used up first. Amber from 80% used, red when over." : "Open a category and set a budget, as a monthly or a yearly amount."}</div>`;
   }
 
   function saveCategory(screen) {
@@ -1398,6 +1530,19 @@
         { pop: true, quiet: fromRule, after: fromRule ? () => { top().fields.category = name; } : null });
     }
     const lk = screen.newLook || startLook(screen.name);
+    const year = thisYear();
+    const dropsBudget = screen.countAsSpending === false && Boolean(budgetOf(screen.name, year));
+    if (dropsBudget && !screen.budgetDropConfirmed) {
+      return showDialog(`Remove ${screen.name}'s Budget?`,
+        `A category that doesn't count as spending can't have a budget. Its ${year} budget is removed; earlier years keep theirs.`,
+        [["Cancel", "close"], ["Remove", "count-off-confirm", true]]);
+    }
+    const dropBudget = (look) => {
+      if (!dropsBudget) return;
+      const budgets = removeBudget(look.budgets, year);
+      if (budgets) look.budgets = budgets;
+      else delete look.budgets;
+    };
     if (name === screen.name) {
       const saved = state.categories[name] || {};
       const settingChanged = screen.countAsSpending !== countsAsSpending(name);
@@ -1412,6 +1557,7 @@
         }
         if (screen.countAsSpending === false) next.countAsSpending = false;
         else delete next.countAsSpending;
+        dropBudget(next);
         categories[name] = next;
       }
       return commit({ categories }, "Category saved", `${name} has been updated.`, { pop: true });
@@ -1420,6 +1566,7 @@
     payload.categories[name] = { ...(payload.categories[name] || {}), emoji: lk.emoji, colour: lk.colour };
     if (screen.countAsSpending === false) payload.categories[name].countAsSpending = false;
     else delete payload.categories[name].countAsSpending;
+    dropBudget(payload.categories[name]);
     commit(payload, "Category renamed", `${screen.name} is now ${name}.`, { pop: true });
   }
 
@@ -1730,7 +1877,7 @@
     syncScrollLock();
     const screen = top();
     state.previewLook = (screen && screen.newLook) || null;
-    const views = { tx: txView, "tx-category": txCategoryView, "tx-rule-picker": txRulePickerView, list: listView, rule: ruleView, guessed: guessedView, unparsed: unparsedView, categories: categoriesView, category: categoryView, merge: mergeView,
+    const views = { tx: txView, "tx-category": txCategoryView, "tx-rule-picker": txRulePickerView, list: listView, rule: ruleView, guessed: guessedView, unparsed: unparsedView, categories: categoriesView, category: categoryView, merge: mergeView, budgets: budgetsView, budget: budgetView,
       split: splitView, "split-category": splitCategoryPickerView, manual: manualView, "manual-category": manualCategoryPickerView, "manual-account": manualAccountPickerView,
       "review-hub": reviewHubView, "app-menu": appMenuView,
       accounts: accountsView, "add-bank": addBankView, bank: bankView, account: accountView, card: cardView };
@@ -1890,6 +2037,33 @@
       render();
     },
     "toggle-count-spending": () => { top().countAsSpending = !top().countAsSpending; render(); },
+    "count-off-confirm": () => {
+      state.dialog = null;
+      top().budgetDropConfirmed = true;
+      saveCategory(top());
+    },
+    "open-budgets": () => push({ type: "budgets", year: state.year || state.ym.slice(0, 4) }),
+    "budget-year": (el) => { top().year = el.dataset.value; render(); },
+    "edit-budget": () => {
+      const name = top().name;
+      const year = thisYear();
+      const entry = budgetOf(name, year);
+      push({ type: "budget", name, year, per: entry ? entry.per : "month", amountInput: entry ? String(entry.paise / 100) : "" });
+    },
+    "budget-per": (el) => { top().per = el.dataset.value; render(); },
+    "save-budget": () => saveBudget(top()),
+    "remove-budget": () => {
+      const { name, year } = top();
+      showDialog(`Remove ${name}'s Budget?`, `${name} has no budget for ${year}. Earlier years keep theirs.`,
+        [["Cancel", "close"], ["Remove", "remove-budget-confirm", true]]);
+    },
+    "remove-budget-confirm": () => {
+      const { name, year } = top();
+      state.dialog = null;
+      const look = state.categories[name];
+      commit({ categories: withLook(name, { budgets: removeBudget(look && look.budgets, year) }) }, "Budget removed",
+        `${name} has no budget for ${year}.`, { pop: true, detailOnly: true });
+    },
     "save-category": () => saveCategory(top()),
     "open-hand": (el) => push({ type: "list", hand: el.dataset.value }),
     "merge-category": () => push({ type: "merge", from: top().name }),
@@ -1903,7 +2077,7 @@
     "merge-confirm": () => {
       const { from, to } = state.dialog;
       state.dialog = null;
-      commit(moveCategory(from, to), "Categories merged", `${from} is now part of ${to}.`, { pop: 2 });
+      commit(moveCategory(from, to, true), "Categories merged", `${from} is now part of ${to}.`, { pop: 2 });
     },
     "delete-category": () => {
       const name = top().name;
@@ -2199,6 +2373,10 @@
       document.getElementById("preview").innerHTML = previewHtml(screen);
     }
     if (screen.type === "manual") screen[name] = e.target.value;
+    if (screen.type === "budget") {
+      screen[name] = e.target.value;
+      document.getElementById("budget-preview").innerHTML = budgetPreview(screen);
+    }
     if (screen.type === "split") {
       screen[name] = e.target.value;
       const position = e.target.selectionStart;
