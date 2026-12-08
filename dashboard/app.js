@@ -1417,6 +1417,7 @@
       return commit({ categories: { ...state.categories, [name]: { emoji, colour: c, ...setting } } }, "Category added", `${name} is ready to pick.`,
         { pop: true, quiet: fromRule, after: fromRule ? () => { top().fields.category = name; } : null });
     }
+    const lk = screen.newLook || startLook(screen.name);
     if (name === screen.name) {
       const saved = state.categories[name] || {};
       const settingChanged = screen.countAsSpending !== countsAsSpending(name);
@@ -1436,7 +1437,6 @@
       return commit({ categories }, "Category saved", `${name} has been updated.`, { pop: true });
     }
     const payload = moveCategory(screen.name, name);
-    const lk = screen.newLook || startLook(screen.name);
     payload.categories[name] = { ...(payload.categories[name] || {}), emoji: lk.emoji, colour: lk.colour };
     if (screen.countAsSpending === false) payload.categories[name].countAsSpending = false;
     else delete payload.categories[name].countAsSpending;

@@ -89,6 +89,20 @@
       !Object.entries(save.categories).some(([n, l]) => n !== "Pets" && l.colour === save.categories.Pets.colour),
       save.categories.Pets.colour);
 
+    // A category that was never saved: changing only Count as Spending must save (it used to throw).
+    const close2 = q('[data-act="close"]'); if (close2) close2.click();
+    ok("Groceries starts unsaved", !excluded.categories.Groceries, JSON.stringify(excluded.categories.Groceries));
+    [...app.querySelectorAll('[data-act="open-category"]')].find((b) => b.dataset.value === "Groceries").click();
+    q('[data-act="toggle-count-spending"]').click();
+    const sentBeforeToggle = sent.length;
+    q('[data-act="save-category"]').click();
+    await wait(300);
+    const toggled = sent.length > sentBeforeToggle && sent[sent.length - 1].categories && sent[sent.length - 1].categories.Groceries;
+    ok("unsaved category saves Count as Spending with its current look",
+      toggled && toggled.countAsSpending === false && /^#[0-9a-f]{6}$/.test(toggled.colour) && toggled.emoji === "🥦",
+      JSON.stringify(toggled));
+    ok("no JS errors after unsaved toggle", errors.length === 0, errors.join("; "));
+
     // Reassign All Colors: preview old -> new, nothing saved until Apply, then every category saved and distinct.
     const back1 = q('[data-act="close"]'); if (back1) back1.click();
     if (!q('[data-act="reassign-colours"]')) { q('[data-act="tab"][data-value="rules"]').click(); q('[data-act="open-categories"]').click(); }
@@ -108,7 +122,8 @@
     ok("apply saves a distinct color for every category", Object.keys(applied).length >= listed &&
       new Set(appliedColours).size === appliedColours.length && appliedColours.every((c) => /^#[0-9a-f]{6}$/.test(c)),
       JSON.stringify(applied));
-    ok("apply keeps icons and spending settings", applied.Food.countAsSpending === false && applied.Pets.emoji === "👍🏽", JSON.stringify(applied.Food));
+    ok("apply keeps icons and spending settings", applied.Food.countAsSpending === false && applied.Groceries.countAsSpending === false &&
+      applied.Pets.emoji === "👍🏽", JSON.stringify(applied.Food));
     ok("apply confirms with undo and closes the sheet", /Colors reassigned/.test(app.innerText) && /Undo/.test(app.innerText) && !q(".sheet"), app.innerText.slice(0, 300));
     ok("no JS errors", errors.length === 0, errors.join("; "));
   } catch (e) {
