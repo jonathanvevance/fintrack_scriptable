@@ -29,8 +29,30 @@ async function fetchText(url) {
 }
 
 async function latestCommit() {
-  const commit = JSON.parse(await fetchText(`https://api.github.com/repos/${REPO}/commits/${BRANCH}`));
-  return { sha: commit.sha, message: commit.commit.message.split("\n")[0], date: commit.commit.committer.date };
+  try {
+    const commit = JSON.parse(await fetchText(`https://api.github.com/repos/${REPO}/commits/${BRANCH}`));
+    return { sha: commit.sha, message: commit.commit.message.split("\n")[0], date: commit.commit.committer.date };
+  } catch (apiError) {
+    // The API allows 60 unauthenticated calls per hour per IP, which a shared network can use up.
+    // The commits feed is not counted against that limit; its titles may be shortened with "…".
+    console.log(`[PROGRESS] GitHub API failed (${apiError.message}), trying the commits feed`);
+    try {
+      return commitFromFeed(await fetchText(`https://github.com/${REPO}/commits/${BRANCH}.atom`));
+    } catch (feedError) {
+      throw new Error(`${apiError.message}; commits feed also failed: ${feedError.message}`);
+    }
+  }
+}
+
+function commitFromFeed(atom) {
+  const entry = (atom.match(/<entry>([\s\S]*?)<\/entry>/) || [])[1] || "";
+  const sha = (entry.match(/Commit\/([0-9a-f]{40})</) || [])[1];
+  if (!sha) throw new Error("no commit in feed");
+  const title = (entry.match(/<title>([\s\S]*?)<\/title>/) || [])[1] || "";
+  const message = title.trim().replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'").replace(/&amp;/g, "&");
+  const date = ((entry.match(/<updated>([^<]+)<\/updated>/) || [])[1] || "").trim();
+  return { sha, message, date };
 }
 
 async function main() {
