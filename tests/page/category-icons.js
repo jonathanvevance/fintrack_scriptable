@@ -103,28 +103,7 @@
       JSON.stringify(toggled));
     ok("no JS errors after unsaved toggle", errors.length === 0, errors.join("; "));
 
-    // Reassign All Colors: preview old -> new, nothing saved until Apply, then every category saved and distinct.
-    const back1 = q('[data-act="close"]'); if (back1) back1.click();
-    if (!q('[data-act="reassign-colours"]')) { q('[data-act="tab"][data-value="rules"]').click(); q('[data-act="open-categories"]').click(); }
-    const listed = app.querySelectorAll('[data-act="open-category"]').length;
-    const sentBefore = sent.length;
-    q('[data-act="reassign-colours"]').click();
-    ok("reassign shows a sheet with every category", !!q(".sheet") && q(".sheet").querySelectorAll(".reassign-pair").length === listed &&
-      document.body.classList.contains("scroll-locked"), q(".sheet") && q(".sheet").innerText);
-    ok("reassign saves nothing before Apply", sent.length === sentBefore);
-    q('.sheet [data-act="close-sheet"]').click();
-    ok("cancel closes the sheet", !q(".sheet") && sent.length === sentBefore);
-    q('[data-act="reassign-colours"]').click();
-    q('[data-act="apply-colours"]').click();
-    await wait(300);
-    const applied = sent[sent.length - 1].categories;
-    const appliedColours = Object.values(applied).map((l) => l.colour);
-    ok("apply saves a distinct color for every category", Object.keys(applied).length >= listed &&
-      new Set(appliedColours).size === appliedColours.length && appliedColours.every((c) => /^#[0-9a-f]{6}$/.test(c)),
-      JSON.stringify(applied));
-    ok("apply keeps icons and spending settings", applied.Food.countAsSpending === false && applied.Groceries.countAsSpending === false &&
-      applied.Pets.emoji === "👍🏽", JSON.stringify(applied.Food));
-    ok("apply confirms with undo and closes the sheet", /Colors reassigned/.test(app.innerText) && /Undo/.test(app.innerText) && !q(".sheet"), app.innerText.slice(0, 300));
+    ok("categories page has no Reassign All", !app.querySelector('[data-act="reassign-colours"]'));
     ok("no JS errors", errors.length === 0, errors.join("; "));
   } catch (e) {
     out.push("FAIL exception " + e.message + " " + (e.stack || "").split("\n")[1]);

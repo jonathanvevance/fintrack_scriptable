@@ -52,6 +52,8 @@
     const added = sent[sent.length - 1];
     ok("manual transaction sends exact fields", added.action === "addManual" && added.amountPaise === 123456 &&
       added.direction === "out" && added.merchant === "Local Store" && added.category === "Shopping", JSON.stringify(added));
+    ok("manual transaction saves a look for a never-saved category", added.categories && added.categories.Shopping &&
+      /^#[0-9a-f]{6}$/.test(added.categories.Shopping.colour), JSON.stringify(added.categories));
     await wait(250);
     ok("manual detail is explicit and has no fake message", /Entered manually/.test(text()) &&
       /Bought without an SMS/.test(text()) && !/Original Message/.test(text()), text());

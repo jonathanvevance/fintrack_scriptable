@@ -170,28 +170,34 @@
     return picked;
   }
 
-  // `count` colours spread as far apart as possible (farthest-point sampling), then each category
-  // in `current` order takes the remaining new colour closest to its old one, so changes stay small.
-  function spreadColours(current) {
-    const chosen = [CANDIDATES.reduce((best, c) => (Math.abs(toLab(c)[0] - 0.68) < Math.abs(toLab(best)[0] - 0.68) ? c : best))];
-    while (chosen.length < current.length) {
-      let best = null;
-      let bestDistance = -1;
-      for (const c of CANDIDATES) {
-        const d = nearestDistance(c, chosen);
-        if (d > bestDistance) [best, bestDistance] = [c, d];
-      }
-      chosen.push(best);
-    }
-    return current.map((old) => {
-      const i = chosen.reduce((bi, c, ci) => (colourDistance(c, old) < colourDistance(chosen[bi], old) ? ci : bi), 0);
-      return chosen.splice(i, 1)[0];
-    });
-  }
-
   // Colours of every category except `except`.
   const otherColours = (except) => categoryUsage().filter((u) => u.name !== except).map((u) => savedLook(u.name)[0]);
   const colourOffers = (screen) => screen.offers || (screen.offers = distinctColours(otherColours(screen.name)));
+
+  // Categories a save uses: rules' categories and hand-set or split categories on transactions.
+  function categoriesIn(payload) {
+    const names = (payload.rules || []).map((rule) => rule.set && rule.set.category);
+    for (const update of [].concat(payload.manual || [])) {
+      const m = update.manual || {};
+      names.push(m.category, m.split && m.split.ownCategory, m.split && m.split.lentCategory);
+    }
+    return names.filter(Boolean);
+  }
+
+  // Looks for those of `names` with none saved in `categories`: the most distinct colour and the name's emoji.
+  // Saved by the first save that uses the category, so its colour never shifts afterwards.
+  function newLooks(names, categories = state.categories) {
+    const fresh = [...new Set(names)].filter((name) => !categories[name]);
+    const used = categoryUsage().filter((u) => !fresh.includes(u.name)).map((u) => savedLook(u.name)[0])
+      .concat(Object.values(categories).map((l) => l.colour));
+    const looks = {};
+    for (const name of fresh) {
+      const colour = distinctColours(used, 1)[0];
+      used.push(colour);
+      looks[name] = { emoji: suggestEmoji(name), colour };
+    }
+    return looks;
+  }
   const colour = (category) => look(category)[0];
   const icon = (category, cls = "") => {
     const [c, glyph] = look(category);
@@ -903,6 +909,7 @@
       accountType: account.accountType || "bank",
       category: screen.category,
       note: screen.note,
+      ...(state.categories[screen.category] ? {} : { categories: { ...state.categories, ...newLooks([screen.category]) } }),
     }, {
       quiet: true,
       after: (result) => {
@@ -1324,43 +1331,16 @@
 
   // ---- Categories: list, one category, merge ----
 
-  function categoriesView(screen) {
-    const used = categoryUsage();
-    const rows = used
+  function categoriesView() {
+    const rows = categoryUsage()
       .map((u) => `<button class="li" data-act="open-category" data-value="${esc(u.name)}">${icon(u.name)}
         <div class="main"><div class="t1">${esc(u.name)}</div><div class="t2">${u.rules ? plural(u.rules, "rule") : "No rules"} · ${plural(u.tx, "transaction")}</div></div>
         <div class="amt">${u.paise ? esc(money(u.paise)) : ""}</div><span class="chev"></span></button>`)
       .join("");
-    const reassign = used.length > 1 ? `<button class="li plain" data-act="reassign-colours"><span class="link">Reassign All Colors…</span></button>` : "";
     return `${backNav("")}
       <div class="large">Categories<small>Amounts are what you paid in ${esc(monthLabel(state.ym))}</small></div>
       <div class="group">${rows || `<div class="empty">No categories yet</div>`}</div>
-      <div class="group"><button class="li plain" data-act="new-category"><span class="link">New Category</span></button>${reassign}</div>
-      ${screen.sheet === "reassign" ? reassignSheet(screen) : ""}`;
-  }
-
-  // screen.reassign: { name: new colour } for every category, shown as old → new before anything is saved.
-  function reassignSheet(screen) {
-    const rows = Object.entries(screen.reassign)
-      .map(([name, c]) => `<div class="li">${icon(name)}<div class="main"><div class="t1">${esc(name)}</div></div>
-        <span class="val reassign-pair"><i class="swatch" style="background:${savedLook(name)[0]}"></i> → <i class="swatch" style="background:${c}"></i></span></div>`)
-      .join("");
-    return `<div class="sheet-dim" data-act="close-sheet"></div><div class="sheet"><div class="grab"></div>
-      <div class="nav"><button data-act="close-sheet">Cancel</button><span class="mid">Reassign Colors</span><button class="end" data-act="apply-colours"><b>Apply</b></button></div>
-      <div class="sf">Every category gets a new color, spread as far apart as possible. Icons and names stay the same.</div>
-      <div class="group">${rows}</div></div>`;
-  }
-
-  function applyColours(screen) {
-    const categories = { ...state.categories };
-    for (const [name, c] of Object.entries(screen.reassign)) {
-      categories[name] = { ...(categories[name] || {}), emoji: savedLook(name)[1], colour: c };
-    }
-    const count = Object.keys(screen.reassign).length;
-    commit({ categories }, "Colors reassigned", `${plural(count, "category")} now have colors spread far apart.`, {
-      detailOnly: true,
-      after: () => { screen.sheet = null; },
-    });
+      <div class="group"><button class="li plain" data-act="new-category"><span class="link">New Category</span></button></div>`;
   }
 
   // screen: { name (null for a new one), nameInput, newLook, showLook, lookTouched, countAsSpending }
@@ -1609,6 +1589,8 @@
   // ---- Saving through Scriptable ----
 
   function commit(payload, title, detail, options = {}) {
+    const looks = newLooks(categoriesIn(payload), payload.categories || state.categories);
+    if (Object.keys(looks).length) payload = { ...payload, categories: { ...(payload.categories || state.categories), ...looks } };
     const undo = {};
     if (payload.rules) undo.rules = state.rules;
     if (payload.categories) undo.categories = state.categories;
@@ -1886,15 +1868,6 @@
       s.newLook.colour = offers[(offers.indexOf(s.newLook.colour) + 1) % offers.length];
       render();
     },
-    "reassign-colours": () => {
-      const s = top();
-      const names = categoryUsage().map((u) => u.name);
-      const colours = spreadColours(names.map((name) => savedLook(name)[0]));
-      s.reassign = Object.fromEntries(names.map((name, i) => [name, colours[i]]));
-      s.sheet = "reassign";
-      render();
-    },
-    "apply-colours": () => applyColours(top()),
     "open-categories": () => push({ type: "categories" }),
     "open-category": (el) => push({
       type: "category",

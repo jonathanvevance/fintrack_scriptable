@@ -40,6 +40,10 @@
     await wait(300);
     const manual = sent[sent.length - 1];
     ok("category choice saves immediately", manual.action === "save" && manual.manual.manual.category === "Food", JSON.stringify(manual));
+    const foodLook = manual.categories && manual.categories.Food;
+    ok("first use of a never-saved category saves a distinct color and its emoji", foodLook && foodLook.emoji === "🍜" &&
+      /^#[0-9a-f]{6}$/.test(foodLook.colour) && manual.categories.Transfers && foodLook.colour !== manual.categories.Transfers.colour,
+      JSON.stringify(manual.categories));
     ok("manual choice returns to detail", /Food Applied only to this transaction/.test(text()), text().slice(0, 400));
     ok("manual choice offers both rule paths", /Add a New Rule/.test(text()) && /Add to an Existing Rule/.test(text()), text());
     ok("message stays visible after manual choice", /towards BIGBASKET/.test(text()));
