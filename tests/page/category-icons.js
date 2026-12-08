@@ -64,22 +64,52 @@
     ok("food page draws with its rules", /Rules that set Food/i.test(app.innerText) && app.querySelectorAll('[data-act="edit-rule"]').length > 0, app.innerText.slice(0, 300).replace(/\n/g, " "));
     q('[data-act="toggle-look"]').click();
     ok("food: for Food row", labels()[0] === "For “Food”" && rowOf(0)[0] === "🍜", labels().join() + " / " + rowOf(0).join(""));
-    ok("color picker has one list of 18 colors",
-      app.querySelectorAll('[data-act="pick-colour"]').length === 18 &&
-      /Color/i.test(app.innerText) &&
-      !/Recommended|More shades/i.test(app.innerText),
-      app.querySelectorAll('[data-act="pick-colour"]').length);
-    q('[data-act="pick-colour"][data-value="#ff6b57"]').click();
-    ok("new color updates the category preview", q('[data-act="pick-colour"][data-value="#ff6b57"]').classList.contains("on"), q(".ic.xl").getAttribute("style"));
+    const foodBefore = q(".colour-dot").style.background;
+    ok("color is a single row with Shuffle, no swatches",
+      !!q('[data-act="shuffle-colour"]') && !q('[data-act="pick-colour"]') && /Current color/.test(app.innerText),
+      app.innerText.slice(0, 400));
+    q('[data-act="shuffle-colour"]').click();
+    const shuffled = q(".colour-dot").style.background;
+    ok("shuffle picks a new color for the preview", shuffled !== foodBefore && q(".ic.xl").style.background === shuffled &&
+      /Picked for you/.test(app.innerText) && /Kept far from your \d+ other colors/.test(app.innerText), `${foodBefore} -> ${shuffled}`);
+    q('[data-act="shuffle-colour"]').click();
+    ok("shuffle again offers another color", q(".colour-dot").style.background !== shuffled, q(".colour-dot").style.background);
     q('[data-act="toggle-count-spending"]').click();
     ok("category can be excluded from spending", /excluded from spending totals, dashboard categories and Insights/.test(app.innerText), app.innerText);
     ok("excluded category has no trend link", !q('[data-act="see-trend"]'));
     q('[data-act="save-category"]').click();
     await wait(300);
     const excluded = sent[sent.length - 1];
+    const others = Object.entries(excluded.categories).filter(([n]) => n !== "Food").map(([, l]) => l.colour);
     ok("category color and exclusion are saved",
-      excluded.categories.Food.colour === "#ff6b57" && excluded.categories.Food.countAsSpending === false,
+      /^#[0-9a-f]{6}$/.test(excluded.categories.Food.colour) && !others.includes(excluded.categories.Food.colour) &&
+      excluded.categories.Food.countAsSpending === false,
       JSON.stringify(excluded.categories.Food));
+    ok("new category got a color no other category uses",
+      !Object.entries(save.categories).some(([n, l]) => n !== "Pets" && l.colour === save.categories.Pets.colour),
+      save.categories.Pets.colour);
+
+    // Reassign All Colors: preview old -> new, nothing saved until Apply, then every category saved and distinct.
+    const back1 = q('[data-act="close"]'); if (back1) back1.click();
+    if (!q('[data-act="reassign-colours"]')) { q('[data-act="tab"][data-value="rules"]').click(); q('[data-act="open-categories"]').click(); }
+    const listed = app.querySelectorAll('[data-act="open-category"]').length;
+    const sentBefore = sent.length;
+    q('[data-act="reassign-colours"]').click();
+    ok("reassign shows a sheet with every category", !!q(".sheet") && q(".sheet").querySelectorAll(".reassign-pair").length === listed &&
+      document.body.classList.contains("scroll-locked"), q(".sheet") && q(".sheet").innerText);
+    ok("reassign saves nothing before Apply", sent.length === sentBefore);
+    q('.sheet [data-act="close-sheet"]').click();
+    ok("cancel closes the sheet", !q(".sheet") && sent.length === sentBefore);
+    q('[data-act="reassign-colours"]').click();
+    q('[data-act="apply-colours"]').click();
+    await wait(300);
+    const applied = sent[sent.length - 1].categories;
+    const appliedColours = Object.values(applied).map((l) => l.colour);
+    ok("apply saves a distinct color for every category", Object.keys(applied).length >= listed &&
+      new Set(appliedColours).size === appliedColours.length && appliedColours.every((c) => /^#[0-9a-f]{6}$/.test(c)),
+      JSON.stringify(applied));
+    ok("apply keeps icons and spending settings", applied.Food.countAsSpending === false && applied.Pets.emoji === "👍🏽", JSON.stringify(applied.Food));
+    ok("apply confirms with undo and closes the sheet", /Colors reassigned/.test(app.innerText) && /Undo/.test(app.innerText) && !q(".sheet"), app.innerText.slice(0, 300));
     ok("no JS errors", errors.length === 0, errors.join("; "));
   } catch (e) {
     out.push("FAIL exception " + e.message + " " + (e.stack || "").split("\n")[1]);

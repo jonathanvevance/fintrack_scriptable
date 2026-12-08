@@ -73,11 +73,8 @@
     [["cash", "atm"], "#34c759", ["💵", "🏧", "💰"]],
     [["test"], "#8e8e93", ["🧪"]],
   ];
-  const PALETTE = [
-    "#ff9500", "#34c759", "#af52de", "#007aff", "#ff2d55", "#30b0c7",
-    "#d69e00", "#5856d6", "#ff6b57", "#32ade6", "#a2845e", "#ff3b30",
-    "#00c7be", "#d63384", "#78c800", "#8e44ad", "#ffcc00", "#8e8e93",
-  ];
+  // Colours for categories that were never saved; saved categories keep their own colour.
+  const UNSAVED_COLOURS = ["#ff9500", "#34c759", "#af52de", "#007aff", "#ff2d55", "#30b0c7", "#a2845e", "#ff3b30", "#ffcc00", "#8e8e93"];
   const DEFAULT_EMOJI = "🏷️";
   const UNTAGGED = ["#aeaeb2", "?"];
 
@@ -91,7 +88,14 @@
     if (hit) return [hit[1], hit[2][0]];
     let h = 0;
     for (const ch of name) h = (h * 31 + ch.charCodeAt(0)) | 0;
-    return [PALETTE[Math.abs(h) % PALETTE.length], DEFAULT_EMOJI];
+    return [UNSAVED_COLOURS[Math.abs(h) % UNSAVED_COLOURS.length], DEFAULT_EMOJI];
+  }
+  const suggestEmoji = (name) => suggestLook(name)[1];
+
+  // [colour, emoji] as saved, ignoring any look being picked on the current screen.
+  function savedLook(category) {
+    const saved = state.categories[category];
+    return saved ? [saved.colour, saved.emoji] : suggestLook(category);
   }
 
   // [colour, emoji]. A look being picked on the current screen shows before it is saved.
@@ -99,9 +103,95 @@
     if (!category) return UNTAGGED;
     const pending = state.previewLook;
     if (pending && pending.name === category) return [pending.colour, pending.emoji];
-    const saved = state.categories[category];
-    return saved ? [saved.colour, saved.emoji] : suggestLook(category);
+    return savedLook(category);
   }
+
+  // ---- Colours are picked for the user: as far as possible from the colours already in use ----
+  // Distances are in OKLab, where equal distances look about equally different.
+
+  const toLinear = (c) => (c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
+  const fromLinear = (c) => (c <= 0.0031308 ? 12.92 * c : 1.055 * Math.pow(c, 1 / 2.4) - 0.055);
+  const LAB = new Map();
+  function toLab(hex) {
+    if (LAB.has(hex)) return LAB.get(hex);
+    const n = parseInt(hex.slice(1), 16);
+    const [r, g, b] = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((v) => toLinear(v / 255));
+    const l = Math.cbrt(0.4122214708 * r + 0.5363110310 * g + 0.0514459929 * b);
+    const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+    const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+    const lab = [
+      0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
+      1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
+      0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s,
+    ];
+    LAB.set(hex, lab);
+    return lab;
+  }
+  // Lightness, chroma, hue in degrees -> "#rrggbb", or null when the colour can't be shown on screen.
+  function fromLch(L, C, h) {
+    const a = C * Math.cos((h * Math.PI) / 180);
+    const b = C * Math.sin((h * Math.PI) / 180);
+    const l = Math.pow(L + 0.3963377774 * a + 0.2158037573 * b, 3);
+    const m = Math.pow(L - 0.1055613458 * a - 0.0638541728 * b, 3);
+    const s = Math.pow(L - 0.0894841775 * a - 1.2914855480 * b, 3);
+    const rgb = [
+      4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+      -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+      -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s,
+    ];
+    if (rgb.some((v) => v < -0.0001 || v > 1.0001)) return null;
+    return "#" + rgb.map((v) => Math.round(Math.min(1, Math.max(0, fromLinear(v))) * 255).toString(16).padStart(2, "0")).join("");
+  }
+  const colourDistance = (x, y) => {
+    const [a, b] = [toLab(x), toLab(y)];
+    return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+  };
+  const nearestDistance = (hex, used) => used.reduce((d, u) => Math.min(d, colourDistance(hex, u)), Infinity);
+
+  // Mid lightness and strong chroma, so the emoji on a tile stays readable.
+  const CANDIDATES = [];
+  for (const L of [0.58, 0.68, 0.78]) {
+    for (const C of [0.13, 0.17]) {
+      for (let h = 0; h < 360; h += 6) {
+        const hex = fromLch(L, C, h);
+        if (hex) CANDIDATES.push(hex);
+      }
+    }
+  }
+
+  // What Shuffle cycles through: the most distinct from `used` first, each also distinct from the earlier ones.
+  function distinctColours(used, count = 8) {
+    const ranked = CANDIDATES.map((c) => [c, nearestDistance(c, used)]).sort((p, q) => q[1] - p[1]);
+    const picked = [];
+    for (const [c] of ranked) {
+      if (picked.every((p) => colourDistance(p, c) > 0.07)) picked.push(c);
+      if (picked.length === count) break;
+    }
+    return picked;
+  }
+
+  // `count` colours spread as far apart as possible (farthest-point sampling), then each category
+  // in `current` order takes the remaining new colour closest to its old one, so changes stay small.
+  function spreadColours(current) {
+    const chosen = [CANDIDATES.reduce((best, c) => (Math.abs(toLab(c)[0] - 0.68) < Math.abs(toLab(best)[0] - 0.68) ? c : best))];
+    while (chosen.length < current.length) {
+      let best = null;
+      let bestDistance = -1;
+      for (const c of CANDIDATES) {
+        const d = nearestDistance(c, chosen);
+        if (d > bestDistance) [best, bestDistance] = [c, d];
+      }
+      chosen.push(best);
+    }
+    return current.map((old) => {
+      const i = chosen.reduce((bi, c, ci) => (colourDistance(c, old) < colourDistance(chosen[bi], old) ? ci : bi), 0);
+      return chosen.splice(i, 1)[0];
+    });
+  }
+
+  // Colours of every category except `except`.
+  const otherColours = (except) => categoryUsage().filter((u) => u.name !== except).map((u) => savedLook(u.name)[0]);
+  const colourOffers = (screen) => screen.offers || (screen.offers = distinctColours(otherColours(screen.name)));
   const colour = (category) => look(category)[0];
   const icon = (category, cls = "") => {
     const [c, glyph] = look(category);
@@ -121,8 +211,10 @@
 
   // Icons that fit the name, then icons other categories already use, then any emoji from the keyboard.
   // The icon picked last is always shown, even when it came from the keyboard.
-  function lookPicker(newLook, name, emojiOpen) {
-    const typed = (name || "").trim();
+  // The colour is not picked by hand: it is chosen for the user, and Shuffle offers the next distinct one.
+  function lookPicker(screen, newLook) {
+    const typed = (screen.nameInput || "").trim();
+    const emojiOpen = screen.emojiOpen;
     const group = typed ? suggestedGroup(typed) : null;
     const forName = group ? group[2].slice() : [];
     const used = [...new Set(categoryUsage().map((u) => look(u.name)[1]))].filter((e) => e !== "?" && !forName.includes(e)).slice(0, 12);
@@ -136,10 +228,15 @@
     const any = emojiOpen
       ? `<input data-field="emojiInput" class="emoji-input" placeholder="Tap 😀 on the keyboard, pick one" autocomplete="off">`
       : `<button class="any-emoji" data-act="any-emoji">😀 Any emoji…</button>`;
-    const swatches = (colours) => colours.map((c) =>
-      `<button data-act="pick-colour" data-value="${c}" class="${c === newLook.colour ? "on" : ""}" style="background:${c}"></button>`).join("");
+    const others = otherColours(screen.name).length;
+    const picked = colourOffers(screen).includes(newLook.colour);
+    const [title, note] = picked
+      ? ["Picked for you", `Kept far from your ${plural(others, "other color")}`]
+      : ["Current color", `Shuffle for one far from your ${plural(others, "other color")}`];
     return `<div id="look-picker"><div class="sh">Icon</div><div class="group pad">${lists}${any}
-      <div class="colour-label">Color</div><div class="swatches">${swatches(PALETTE)}</div></div></div>`;
+      <div class="colour-label">Color</div><div class="colour-row"><span class="colour-dot" style="background:${newLook.colour}"></span>
+        <div class="main"><div class="t1">${title}</div><div class="t2">${note}</div></div>
+        <button class="shuffle" data-act="shuffle-colour">Shuffle</button></div></div></div>`;
   }
 
   // ---- State ----
@@ -1227,16 +1324,43 @@
 
   // ---- Categories: list, one category, merge ----
 
-  function categoriesView() {
-    const rows = categoryUsage()
+  function categoriesView(screen) {
+    const used = categoryUsage();
+    const rows = used
       .map((u) => `<button class="li" data-act="open-category" data-value="${esc(u.name)}">${icon(u.name)}
         <div class="main"><div class="t1">${esc(u.name)}</div><div class="t2">${u.rules ? plural(u.rules, "rule") : "No rules"} · ${plural(u.tx, "transaction")}</div></div>
         <div class="amt">${u.paise ? esc(money(u.paise)) : ""}</div><span class="chev"></span></button>`)
       .join("");
+    const reassign = used.length > 1 ? `<button class="li plain" data-act="reassign-colours"><span class="link">Reassign All Colors…</span></button>` : "";
     return `${backNav("")}
       <div class="large">Categories<small>Amounts are what you paid in ${esc(monthLabel(state.ym))}</small></div>
       <div class="group">${rows || `<div class="empty">No categories yet</div>`}</div>
-      <div class="group"><button class="li plain" data-act="new-category"><span class="link">New Category</span></button></div>`;
+      <div class="group"><button class="li plain" data-act="new-category"><span class="link">New Category</span></button>${reassign}</div>
+      ${screen.sheet === "reassign" ? reassignSheet(screen) : ""}`;
+  }
+
+  // screen.reassign: { name: new colour } for every category, shown as old → new before anything is saved.
+  function reassignSheet(screen) {
+    const rows = Object.entries(screen.reassign)
+      .map(([name, c]) => `<div class="li">${icon(name)}<div class="main"><div class="t1">${esc(name)}</div></div>
+        <span class="val reassign-pair"><i class="swatch" style="background:${savedLook(name)[0]}"></i> → <i class="swatch" style="background:${c}"></i></span></div>`)
+      .join("");
+    return `<div class="sheet-dim" data-act="close-sheet"></div><div class="sheet"><div class="grab"></div>
+      <div class="nav"><button data-act="close-sheet">Cancel</button><span class="mid">Reassign Colors</span><button class="end" data-act="apply-colours"><b>Apply</b></button></div>
+      <div class="sf">Every category gets a new color, spread as far apart as possible. Icons and names stay the same.</div>
+      <div class="group">${rows}</div></div>`;
+  }
+
+  function applyColours(screen) {
+    const categories = { ...state.categories };
+    for (const [name, c] of Object.entries(screen.reassign)) {
+      categories[name] = { ...(categories[name] || {}), emoji: savedLook(name)[1], colour: c };
+    }
+    const count = Object.keys(screen.reassign).length;
+    commit({ categories }, "Colors reassigned", `${plural(count, "category")} now have colors spread far apart.`, {
+      detailOnly: true,
+      after: () => { screen.sheet = null; },
+    });
   }
 
   // screen: { name (null for a new one), nameInput, newLook, showLook, lookTouched, countAsSpending }
@@ -1249,7 +1373,7 @@
     const nav = backNav("", `<button data-act="save-category"><b>${isNew ? "Save" : "Done"}</b></button>`);
     if (isNew) {
       return `${nav}${head}<div class="muted small">An icon is suggested from the name; pick another if you like.</div></div>
-        <div class="group">${nameRow}</div>${lookPicker(lk, screen.nameInput, screen.emojiOpen)}`;
+        <div class="group">${nameRow}</div>${lookPicker(screen, lk)}`;
     }
     const u = usageOf(screen.name);
     const txs = allTx();
@@ -1259,7 +1383,7 @@
       <div class="group">${nameRow}
         <button class="li plain" data-act="toggle-look"><div class="main"><div class="t1">Icon &amp; Colour</div></div>
           <span class="val">${lk.emoji} <i class="swatch" style="background:${lk.colour}"></i></span><span class="chev ${screen.showLook ? "open" : ""}"></span></button></div>
-      ${screen.showLook ? lookPicker(lk, screen.nameInput, screen.emojiOpen) : ""}
+      ${screen.showLook ? lookPicker(screen, lk) : ""}
       <div class="sh">Spending</div><div class="group"><button class="li plain" data-act="toggle-count-spending">
         <div class="main"><div class="t1">Count as Spending</div><div class="t2">Include in totals and Insights</div></div>
         <span class="toggle ${screen.countAsSpending ? "on" : ""}"></span></button></div>
@@ -1285,7 +1409,8 @@
     const taken = name !== screen.name && categoryUsage().some((u) => u.name.toLowerCase() === name.toLowerCase());
     if (taken) return showDialog("Already exists", `There is already a category called ${name}.${screen.name == null ? "" : " Use Merge to combine them."}`);
     if (screen.name == null) {
-      const [c, emoji] = screen.lookTouched ? [screen.newLook.colour, screen.newLook.emoji] : suggestLook(name);
+      const c = screen.newLook.colour;
+      const emoji = screen.lookTouched ? screen.newLook.emoji : suggestEmoji(name);
       const from = state.stack[state.stack.length - 2];
       const fromRule = from && from.type === "rule";
       const setting = screen.countAsSpending === false ? { countAsSpending: false } : {};
@@ -1754,7 +1879,22 @@
       const box = app.querySelector('[data-field="emojiInput"]');
       if (box) box.focus();
     },
-    "pick-colour": (el) => { top().newLook.colour = el.dataset.value; top().lookTouched = true; render(); },
+    "shuffle-colour": () => {
+      const s = top();
+      if (!s.newLook) s.newLook = startLook(s.name);
+      const offers = colourOffers(s);
+      s.newLook.colour = offers[(offers.indexOf(s.newLook.colour) + 1) % offers.length];
+      render();
+    },
+    "reassign-colours": () => {
+      const s = top();
+      const names = categoryUsage().map((u) => u.name);
+      const colours = spreadColours(names.map((name) => savedLook(name)[0]));
+      s.reassign = Object.fromEntries(names.map((name, i) => [name, colours[i]]));
+      s.sheet = "reassign";
+      render();
+    },
+    "apply-colours": () => applyColours(top()),
     "open-categories": () => push({ type: "categories" }),
     "open-category": (el) => push({
       type: "category",
@@ -1766,7 +1906,9 @@
     }),
     "new-category": () => {
       if (top() && top().type === "rule") top().sheet = null;
-      push({ type: "category", name: null, nameInput: "", newLook: { name: "", emoji: DEFAULT_EMOJI, colour: "#8e8e93" }, showLook: true, lookTouched: false, countAsSpending: true });
+      const screen = { type: "category", name: null, nameInput: "", showLook: true, lookTouched: false, countAsSpending: true };
+      screen.newLook = { name: "", emoji: DEFAULT_EMOJI, colour: colourOffers(screen)[0] };
+      push(screen);
     },
     "toggle-look": () => {
       const s = top();
@@ -2059,18 +2201,17 @@
     if (screen.type === "category" && name === "nameInput") {
       if (screen.name == null && !screen.lookTouched) {
         const typed = screen.nameInput.trim();
-        const [c, emoji] = typed ? suggestLook(typed) : ["#8e8e93", DEFAULT_EMOJI];
-        screen.newLook = { name: typed, emoji, colour: c };
+        const emoji = typed ? suggestEmoji(typed) : DEFAULT_EMOJI;
+        screen.newLook = { ...screen.newLook, name: typed, emoji };
         const head = app.querySelector(".ic.xl");
         if (head) {
-          head.style.background = c;
           head.textContent = emoji;
           head.nextElementSibling.textContent = typed || "New Category";
         }
       }
       const picker = document.getElementById("look-picker");
       const lk = screen.newLook || startLook(screen.name);
-      if (picker) picker.outerHTML = lookPicker(lk, screen.nameInput, screen.emojiOpen);
+      if (picker) picker.outerHTML = lookPicker(screen, lk);
     }
     if (screen.type === "account") {
       if (name === "upiInput" || name === "payeeInput") screen[name] = e.target.value;
@@ -2102,8 +2243,7 @@
     const screen = top();
     if (!screen || screen.type !== "category" || screen.name != null || screen.lookTouched) return;
     const name = screen.nameInput.trim();
-    const [c, emoji] = name ? suggestLook(name) : ["#8e8e93", DEFAULT_EMOJI];
-    screen.newLook = { name, emoji, colour: c };
+    screen.newLook = { ...screen.newLook, name, emoji: name ? suggestEmoji(name) : DEFAULT_EMOJI };
     render();
   });
 

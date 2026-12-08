@@ -184,10 +184,12 @@ svg.bubbles { display: block; width: 100%; max-height: 360px; }
 .any-emoji { text-align: center; border: 1.5px dashed color-mix(in srgb, var(--blue) 55%, transparent); color: var(--blue); font-weight: 600; }
 .emoji-input { border: 1.5px solid var(--blue); padding: 0 12px; background: var(--card); color: var(--text); font: inherit; }
 .colour-label { margin: 16px 2px 0; color: var(--sec); font-size: 12px; text-transform: uppercase; letter-spacing: .3px; }
-.swatches { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; }
-.colour-label + .swatches { margin-top: 7px; }
-.swatches button { width: 44px; height: 44px; border-radius: 22px; }
-.swatches button.on { box-shadow: 0 0 0 2px var(--card), 0 0 0 4px var(--text); }
+.colour-row { display: flex; align-items: center; gap: 12px; margin-top: 7px; }
+.colour-dot { flex: 0 0 auto; width: 30px; height: 30px; border-radius: 15px; }
+.colour-row .main { flex: 1; min-width: 0; }
+.colour-row .t2 { font-size: 13px; color: var(--sec); margin-top: 1px; }
+.shuffle { flex: 0 0 auto; padding: 7px 14px; border-radius: 16px; background: var(--fill); color: var(--blue); font-size: 15px; font-weight: 600; }
+.reassign-pair .swatch { margin: 0 2px; }
 .swatch { display: inline-block; width: 14px; height: 14px; border-radius: 7px; vertical-align: -2px; margin-left: 4px; }
 .chev.open { transform: rotate(90deg); }
 .received { display: flex; align-items: center; gap: 4px; margin-top: 6px; font-size: 15px; color: var(--sec); }
